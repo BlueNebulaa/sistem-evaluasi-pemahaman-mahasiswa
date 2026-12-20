@@ -9,6 +9,17 @@ services:
       # node scoring akan memberi error jelas kalau GEMINI_API_KEY kosong.
       - path: .env
         required: false
+    environment:
+      # Waktu submit/penilaian dalam WIB; frontend membaca reviewedAt (tanpa zona) sebagai WIB.
+      TZ: Asia/Jakarta
+      # Di dalam container, localhost = container itu sendiri. Ollama jalan di host (Windows),
+      # jadi diarahkan ke host.docker.internal. Menimpa OLLAMA_BASE_URL dari .env.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      # Model embedding RAG (fastembed) ikut disimpan di volume cache, tidak diunduh ulang.
+      FASTEMBED_CACHE_PATH: /root/.cache/huggingface/fastembed
+    extra_hosts:
+      # Supaya host.docker.internal juga ada di Docker Linux (Docker Desktop sudah otomatis).
+      - "host.docker.internal:host-gateway"
     volumes:
       # Kode di-mount supaya perubahan langsung terpakai tanpa rebuild.
       - .:/app

@@ -41,7 +41,7 @@ transkrip dan skor yang sudah berhasil dihitung.
 ├── app.py                  # FastAPI — titik masuk aplikasi
 ├── pipeline.py             # urutan pemanggilan semua node analisis
 ├── config.py               # konfigurasi terpusat, dibaca dari .env
-├── rubrics.py              # 5 pertanyaan + rubrik penilaian
+├── rubrics.py              # daftar pertanyaan yang bisa dipilih mahasiswa
 ├── services/
 │   ├── media.py            # mp4 → wav 16kHz (ffmpeg)
 │   ├── transcription.py    # speech-to-text (faster-whisper)
@@ -93,7 +93,8 @@ venv/Scripts/activate          # Windows
 pip install -r requirements.txt
 cp .env.example .env           # lalu isi GEMINI_API_KEY
 
-uvicorn app:app --reload --timeout-keep-alive 600
+# --host 0.0.0.0 supaya bisa diakses lewat IP LAN (mis. http://192.168.1.156:8000)
+uvicorn app:app --host 0.0.0.0 --reload --timeout-keep-alive 600
 ```
 
 ffmpeg harus tersedia di PATH. Cek dengan `ffmpeg -version`; kalau belum ada, di
@@ -104,61 +105,120 @@ Windows bisa lewat `winget install ffmpeg`.
 | Method | Path | Keterangan |
 |---|---|---|
 | `GET` | `/health` | Cek aplikasi hidup |
-| `POST` | `/evaluate` | Upload video, balas JSON hasil analisis |
+| `GET` | `/questions` | Daftar soal dari `rubrics.py`: `[{"id": 1, "question": "..."}]` |
+| `POST` | `/review` | Unggah video jawaban per soal yang dipilih, balas `{"jobId"}` (202) |
+| `GET` | `/review/{jobId}` | Status job + hasil berformat review_result.json saat selesai |
+| `GET` | `/submissions` | Ringkasan semua submission untuk dashboard dosen (terbaru di atas) |
+| `GET` | `/submissions/{id}` | Satu submission lengkap: data mahasiswa, status, hasil review |
+| `GET` | `/submissions/{id}/videos/{no}` | Video jawaban untuk soal nomor `no` (mendukung `Range`, bisa di-seek) |
 | `GET` | `/docs` | Dokumentasi interaktif + form upload |
+
+Video hanya berisi jawaban mahasiswa. Teks soal diambil dari `rubrics.py`
+berdasarkan `question_ids`, lalu dipakai RAG untuk mencari referensi dan menilai
+jawaban terhadap soal itu.
+
+`POST /review` (multipart/form-data):
+
+| Field | Isi |
+|---|---|
+| `videos` | Satu file video per soal (boleh diulang) |
+| `question_ids` | Nomor soal di `rubrics.py`, satu per video, urutan sama dengan `videos` |
+| `student_name` | Nama lengkap mahasiswa (wajib) |
+| `student_nim` | NIM, 4–20 huruf/angka (wajib) |
+| `student_program` | Program studi (wajib) |
+| `student_email` | Email (opsional) |
+| `assessment_id` | Id asesmen di frontend, mis. `etika-ai` (opsional) |
+| `project_score` | Opsional, 0–100. Kalau kosong, `total` = skor interview |
+
+`GET /review/{jobId}` membalas `status` (`queued` / `processing` / `done` / `failed`),
+`stage` (`extract` / `transcribe` / `score` / `integrity`), `error`, dan `result`.
+Job diproses satu per satu. Setiap submission (data mahasiswa, status, hasil) disimpan
+sebagai satu file JSON di `data/submissions/` (ubah lewat `SUBMISSIONS_DIR`), jadi tetap
+ada setelah restart. Video jawaban disimpan di `data/videos/<id>/<no soal>.<ext>`
+(ubah lewat `VIDEOS_DIR`) supaya bisa diputar di halaman review dosen. Kedua folder
+berisi data pribadi dan sudah di-`.gitignore`.
+
+Menghapus submission: hentikan backend dulu (`docker compose stop`), hapus
+`data/submissions/<id>.json` dan folder `data/videos/<id>/`, lalu jalankan lagi.
+Backend memuat semua submission ke memori saat start, jadi menghapus file selagi
+server jalan tidak langsung terlihat di dashboard.
+
+**Belum ada autentikasi.** Siapa pun yang bisa menjangkau port 8000 bisa membaca data
+submission. Cukup untuk jaringan lokal/demo; tambahkan login sebelum dibuka ke internet.
 
 Contoh lewat curl:
 
 ```bash
-curl -X POST http://localhost:8000/evaluate -F "file=@wawancara.mp4"
+curl -X POST http://localhost:8000/review \
+  -F "student_name=Andi Pratama" -F "student_nim=2201045" -F "student_program=Informatika" \
+  -F "videos=@jawaban-soal-4.mp4" -F "question_ids=4" \
+  -F "videos=@jawaban-soal-5.mp4" -F "question_ids=5"
+# -> {"jobId": "2ba0...", "status": "queued"}
+
+curl http://localhost:8000/review/2ba0...
 ```
+
+Frontend (`ai-powered-interview-system-frontend`) membaca URL backend dari
+`NEXT_PUBLIC_API_URL`; origin frontend diizinkan lewat `CORS_ORIGINS`
+(default `http://localhost:3000`).
 
 ## Contoh output
 
+Formatnya sama dengan `data/review_result.json` di frontend. Per pertanyaan:
+transkrip, hasil LLM (`assesmentResult`, skor 0–100), skor rubrik 0–4 (`score`),
+dan sinyal kecurangan (rasio frame 0–1).
+
 ```json
 {
-  "duration_sec": 182.5,
-  "transcription": {
-    "text": "I used transfer learning on MobileNet ...",
-    "segments": [
-      { "start": 0.0, "end": 3.0, "text": "...", "speaker": 0 }
-    ],
-    "duration": 182.5
-  },
-  "nonverbal": {
-    "wpm": 132.5,
-    "tempo_label": "Normal",
-    "total_silence_sec": 21.4,
-    "pause_label": "Normal",
-    "volume_label": "Stable",
-    "filler_count": 3,
-    "filler_label": "Controlled"
-  },
-  "scoring": {
-    "items": [
-      { "no": 1, "score": 3, "justification": "Menyebut tantangan spesifik ..." }
-    ],
-    "total": 14,
-    "max_total": 20
-  },
-  "cheating_detection": {
-    "eye_tracking": {
-      "efs_percent": 81.2,
-      "edp_percent": 74.0,
-      "final_confidence": 78.2,
-      "status": "Valid"
-    },
-    "diarization": {
-      "num_speakers": 2,
-      "avg_similarity": 0.8731,
-      "confidence_score": 81
+  "assessorProfile": { "id": 47, "name": "AI Interview Assessor", "photoUrl": "" },
+  "decision": "Need Human",
+  "reviewedAt": "2026-10-03 10:42:15",
+  "scoresOverview": { "project": 100, "interview": 75, "total": 85 },
+  "reviewChecklistResult": {
+    "project": [],
+    "interviews": {
+      "minScore": 0,
+      "maxScore": 4,
+      "scores": [
+        {
+          "id": 101,
+          "score": 3,
+          "transcript": "Pohon biner adalah ...",
+          "aiAssessment": {
+            "assesmentResult": {
+              "feedback": "...", "strengths": ["..."], "weaknesses": ["..."],
+              "recommendation": "...", "score": 80
+            },
+            "cheatingSignals": {
+              "objectDetection": {
+                "total_frames": 150, "zero_face": 2, "one_face": 28, "multiple_face": 0,
+                "zero_face_percent": 0.07, "one_face_percent": 0.93, "multiple_face_percent": 0.0
+              },
+              "eyeTracking": {
+                "total_frames": 150, "frames_analyzed": 30,
+                "face_detected_percent": 0.93, "invalid_ratio_percent": 0.0,
+                "center_percent": 0.8, "left_percent": 0.07, "right_percent": 0.03,
+                "up_percent": 0.0, "down_percent": 0.03, "unknown_percent": 0.07
+              }
+            }
+          }
+        }
+      ]
     }
-  }
+  },
+  "notes": "Q2 lebih dari satu wajah di 14% frame"
 }
 ```
 
-Kalau ada node yang gagal, bagian itu berisi `{"error": "..."}` sementara bagian
-lain tetap normal.
+Aturan perhitungan (bisa diubah di `config.py` / `.env`):
+
+- `score` per pertanyaan: skor LLM 0–100 dipetakan ke 0–4 lewat `RUBRIC_BANDS`.
+- `id` per pertanyaan = nomor soal di `rubrics.py`.
+- `interview` = jumlah `score` / (jumlah pertanyaan × 4) × 100.
+- `total` = `PROJECT_WEIGHT` × `project` + (1 − `PROJECT_WEIGHT`) × `interview` (default 0,4).
+- `decision` = `Need Human` kalau ada pertanyaan yang melewati `ZERO_FACE_MAX`,
+  `MULTIPLE_FACE_MAX`, atau `OFF_CENTER_MAX`, atau ada node yang gagal; selain itu `Approved`.
+  Alasannya ditulis di `notes`.
 
 ## Konfigurasi
 
@@ -176,10 +236,12 @@ Semua diatur lewat `.env`:
 
 Mengubah `.env` cukup restart container, tidak perlu rebuild.
 
-## Mengubah soal dan rubrik
+## Mengubah soal
 
-Semua ada di `rubrics.py` sebagai list `QUESTIONS`. Tambah atau ubah entry di situ
-— `services/penilaian.py` otomatis mengikuti, tidak ada kode yang perlu disesuaikan.
+Semua ada di `rubrics.py` sebagai list `QUESTIONS` (`no` + `question`). Tambah atau
+ubah entry di situ — `GET /questions`, halaman unggah di frontend, dan penilaian RAG
+otomatis mengikuti. Jangan mengubah `no` soal yang sudah pernah dijawab, karena
+`no` dipakai sebagai `id` di hasil review.
 
 ## Keterbatasan yang perlu diketahui
 

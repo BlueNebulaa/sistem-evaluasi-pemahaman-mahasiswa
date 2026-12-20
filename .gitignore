@@ -12,3 +12,7 @@ env/
 .env
 __pycache__/
 *.pyc
+
+# Submission mahasiswa (nama, NIM, transkrip) dan frame debug
+data/
+results/

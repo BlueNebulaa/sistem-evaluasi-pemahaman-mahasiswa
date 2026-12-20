@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import cv2
 import csv
 import mediapipe as mp
@@ -14,8 +15,17 @@ from mediapipe.tasks.python import vision
 VIDEO_DIR = Path("videos")
 RESULT_DIR = Path("results")
 
-MODEL_PATH = Path(
+# Relatif ke file ini, supaya tetap ketemu saat di-import
+# dari root project (uvicorn app:app).
+MODEL_PATH = (
+    Path(__file__).parent /
     "models/face_landmarker.task"
+)
+
+# Frame contoh berisi wajah mahasiswa. Untuk API set
+# SAVE_DEBUG_FRAMES=false supaya tidak menumpuk di disk.
+SAVE_FRAMES = (
+    os.getenv("SAVE_DEBUG_FRAMES", "true").lower() == "true"
 )
 
 # Sampling frame
@@ -668,6 +678,11 @@ def save_gaze_frame(
     gaze_x=None,
     gaze_y=None
 ):
+
+    if not SAVE_FRAMES:
+
+        return None
+
 
     # --------------------------------------------------------
     # Folder berdasarkan arah
@@ -1440,385 +1455,396 @@ def analyze_video(
 
 
 # ============================================================
-# CARI VIDEO
+# MODE BATCH: python services/<file>.py
+# Saat di-import pipeline.py, hanya analyze_video() yang dipakai.
 # ============================================================
 
-VIDEO_EXTENSIONS = {
+def main():
 
-    ".mp4",
+    # ============================================================
+    # CARI VIDEO
+    # ============================================================
 
-    ".avi",
+    VIDEO_EXTENSIONS = {
 
-    ".mov",
+        ".mp4",
 
-    ".mkv",
+        ".avi",
 
-    ".webm",
+        ".mov",
 
-    ".m4v"
-}
+        ".mkv",
+
+        ".webm",
+
+        ".m4v"
+    }
 
 
-video_files = sorted(
+    video_files = sorted(
 
-    [
+        [
 
-        file
+            file
 
-        for file in VIDEO_DIR.iterdir()
+            for file in VIDEO_DIR.iterdir()
 
-        if (
+            if (
 
-            file.is_file()
+                file.is_file()
 
-            and
+                and
 
-            file.suffix.lower()
-            in VIDEO_EXTENSIONS
+                file.suffix.lower()
+                in VIDEO_EXTENSIONS
+            )
+        ]
+    )
+
+
+    # ============================================================
+    # VALIDASI VIDEO
+    # ============================================================
+
+    if not video_files:
+
+        raise SystemExit(
+
+            "Tidak ada video ditemukan "
+            f"di folder: "
+            f"{VIDEO_DIR.resolve()}"
         )
+
+
+    # ============================================================
+    # INFORMASI PROGRAM
+    # ============================================================
+
+    print()
+    print("=" * 70)
+
+    print(
+        "EYE MOVEMENT ANALYSIS"
+    )
+
+    print(
+        "MEDIAPIPE FACE LANDMARKER"
+    )
+
+    print(
+        "GEOGAZE + VERTICAL EXTENSION"
+    )
+
+    print("=" * 70)
+
+    print(
+        f"Jumlah video : "
+        f"{len(video_files)}"
+    )
+
+    print(
+        f"Model       : "
+        f"{MODEL_PATH}"
+    )
+
+    print(
+        f"Frame skip  : "
+        f"{FRAME_SKIP}"
+    )
+
+    print(
+        f"GeoGaze X   : "
+        f"RIGHT < {RIGHT_THRESHOLD:.2f} | "
+        f"CENTER {RIGHT_THRESHOLD:.2f}-"
+        f"{LEFT_THRESHOLD:.2f} | "
+        f"LEFT > {LEFT_THRESHOLD:.2f}"
+    )
+
+    print(
+        f"Vertical Y  : "
+        f"UP < {UP_THRESHOLD:.2f} | "
+        f"DOWN > {DOWN_THRESHOLD:.2f}"
+    )
+
+    print(
+        f"Valid ratio : "
+        f"{MIN_RATIO:.1f} - "
+        f"{MAX_RATIO:.1f}"
+    )
+
+    print(
+        f"Frame gaze  : "
+        f"{GAZE_FRAME_DIR}"
+    )
+
+    print("=" * 70)
+
+
+    # ============================================================
+    # PROSES SEMUA VIDEO
+    # ============================================================
+
+    all_results = []
+
+    all_timeline = []
+
+
+    for number, video_path in enumerate(
+
+        video_files,
+
+        start=1
+    ):
+
+        print()
+
+        print(
+
+            f"[{number}/"
+            f"{len(video_files)}] "
+            f"Memproses: "
+            f"{video_path.name}"
+        )
+
+
+        result = analyze_video(
+
+            video_path
+        )
+
+
+        if result is None:
+
+            continue
+
+
+        summary, timeline = result
+
+
+        all_results.append(
+            summary
+        )
+
+
+        all_timeline.extend(
+            timeline
+        )
+
+
+        # ========================================================
+        # TAMPILKAN HASIL
+        # ========================================================
+
+        print()
+
+        print(
+            f"  Frame analyzed    : "
+            f"{summary['frames_analyzed']}"
+        )
+
+        print(
+            f"  Face detected     : "
+            f"{summary['face_detected_percent']:.2f}%"
+        )
+
+        print(
+            f"  Invalid ratio     : "
+            f"{summary['invalid_ratio_percent']:.2f}%"
+        )
+
+        print(
+            f"  CENTER            : "
+            f"{summary['center_percent']:.2f}%"
+        )
+
+        print(
+            f"  LEFT              : "
+            f"{summary['left_percent']:.2f}%"
+        )
+
+        print(
+            f"  RIGHT             : "
+            f"{summary['right_percent']:.2f}%"
+        )
+
+        print(
+            f"  UP                : "
+            f"{summary['up_percent']:.2f}%"
+        )
+
+        print(
+            f"  DOWN              : "
+            f"{summary['down_percent']:.2f}%"
+        )
+
+        print(
+            f"  UNKNOWN           : "
+            f"{summary['unknown_percent']:.2f}%"
+        )
+
+
+    # ============================================================
+    # SIMPAN SUMMARY CSV
+    # ============================================================
+
+    summary_csv = (
+
+        RESULT_DIR /
+
+        "eye_movement_results.csv"
+    )
+
+
+    summary_fieldnames = [
+
+        "video",
+
+        "total_frames",
+
+        "fps",
+
+        "frames_analyzed",
+
+        "face_detected_percent",
+
+        "invalid_ratio_percent",
+
+        "center_percent",
+
+        "left_percent",
+
+        "right_percent",
+
+        "up_percent",
+
+        "down_percent",
+
+        "unknown_percent"
     ]
-)
 
 
-# ============================================================
-# VALIDASI VIDEO
-# ============================================================
+    with open(
 
-if not video_files:
+        summary_csv,
 
-    raise SystemExit(
+        "w",
 
-        "Tidak ada video ditemukan "
-        f"di folder: "
-        f"{VIDEO_DIR.resolve()}"
+        newline="",
+
+        encoding="utf-8"
+
+    ) as file:
+
+        writer = csv.DictWriter(
+
+            file,
+
+            fieldnames=
+                summary_fieldnames
+        )
+
+
+        writer.writeheader()
+
+
+        writer.writerows(
+
+            all_results
+        )
+
+
+    # ============================================================
+    # SIMPAN TIMELINE CSV
+    # ============================================================
+
+    timeline_csv = (
+
+        RESULT_DIR /
+
+        "eye_movement_timeline.csv"
     )
 
 
-# ============================================================
-# INFORMASI PROGRAM
-# ============================================================
+    timeline_fieldnames = [
 
-print()
-print("=" * 70)
+        "video",
 
-print(
-    "EYE MOVEMENT ANALYSIS"
-)
+        "frame",
 
-print(
-    "MEDIAPIPE FACE LANDMARKER"
-)
+        "time_sec",
 
-print(
-    "GEOGAZE + VERTICAL EXTENSION"
-)
+        "gaze",
 
-print("=" * 70)
+        "gaze_x",
 
-print(
-    f"Jumlah video : "
-    f"{len(video_files)}"
-)
+        "gaze_y",
 
-print(
-    f"Model       : "
-    f"{MODEL_PATH}"
-)
-
-print(
-    f"Frame skip  : "
-    f"{FRAME_SKIP}"
-)
-
-print(
-    f"GeoGaze X   : "
-    f"RIGHT < {RIGHT_THRESHOLD:.2f} | "
-    f"CENTER {RIGHT_THRESHOLD:.2f}-"
-    f"{LEFT_THRESHOLD:.2f} | "
-    f"LEFT > {LEFT_THRESHOLD:.2f}"
-)
-
-print(
-    f"Vertical Y  : "
-    f"UP < {UP_THRESHOLD:.2f} | "
-    f"DOWN > {DOWN_THRESHOLD:.2f}"
-)
-
-print(
-    f"Valid ratio : "
-    f"{MIN_RATIO:.1f} - "
-    f"{MAX_RATIO:.1f}"
-)
-
-print(
-    f"Frame gaze  : "
-    f"{GAZE_FRAME_DIR}"
-)
-
-print("=" * 70)
+        "ratio_status"
+    ]
 
 
-# ============================================================
-# PROSES SEMUA VIDEO
-# ============================================================
+    with open(
 
-all_results = []
+        timeline_csv,
 
-all_timeline = []
+        "w",
+
+        newline="",
+
+        encoding="utf-8"
+
+    ) as file:
+
+        writer = csv.DictWriter(
+
+            file,
+
+            fieldnames=
+                timeline_fieldnames
+        )
 
 
-for number, video_path in enumerate(
+        writer.writeheader()
 
-    video_files,
 
-    start=1
-):
+        writer.writerows(
+
+            all_timeline
+        )
+
+
+    # ============================================================
+    # SELESAI
+    # ============================================================
 
     print()
 
-    print(
-
-        f"[{number}/"
-        f"{len(video_files)}] "
-        f"Memproses: "
-        f"{video_path.name}"
-    )
-
-
-    result = analyze_video(
-
-        video_path
-    )
-
-
-    if result is None:
-
-        continue
-
-
-    summary, timeline = result
-
-
-    all_results.append(
-        summary
-    )
-
-
-    all_timeline.extend(
-        timeline
-    )
-
-
-    # ========================================================
-    # TAMPILKAN HASIL
-    # ========================================================
-
-    print()
+    print("=" * 70)
 
     print(
-        f"  Frame analyzed    : "
-        f"{summary['frames_analyzed']}"
+        "SEMUA VIDEO SELESAI "
+        "DIANALISIS"
+    )
+
+    print("=" * 70)
+
+    print(
+        f"Summary : "
+        f"{summary_csv.resolve()}"
     )
 
     print(
-        f"  Face detected     : "
-        f"{summary['face_detected_percent']:.2f}%"
+        f"Timeline: "
+        f"{timeline_csv.resolve()}"
     )
 
     print(
-        f"  Invalid ratio     : "
-        f"{summary['invalid_ratio_percent']:.2f}%"
+        f"Frame   : "
+        f"{GAZE_FRAME_DIR.resolve()}"
     )
 
-    print(
-        f"  CENTER            : "
-        f"{summary['center_percent']:.2f}%"
-    )
+    print("=" * 70)
 
-    print(
-        f"  LEFT              : "
-        f"{summary['left_percent']:.2f}%"
-    )
 
-    print(
-        f"  RIGHT             : "
-        f"{summary['right_percent']:.2f}%"
-    )
-
-    print(
-        f"  UP                : "
-        f"{summary['up_percent']:.2f}%"
-    )
-
-    print(
-        f"  DOWN              : "
-        f"{summary['down_percent']:.2f}%"
-    )
-
-    print(
-        f"  UNKNOWN           : "
-        f"{summary['unknown_percent']:.2f}%"
-    )
-
-
-# ============================================================
-# SIMPAN SUMMARY CSV
-# ============================================================
-
-summary_csv = (
-
-    RESULT_DIR /
-
-    "eye_movement_results.csv"
-)
-
-
-summary_fieldnames = [
-
-    "video",
-
-    "total_frames",
-
-    "fps",
-
-    "frames_analyzed",
-
-    "face_detected_percent",
-
-    "invalid_ratio_percent",
-
-    "center_percent",
-
-    "left_percent",
-
-    "right_percent",
-
-    "up_percent",
-
-    "down_percent",
-
-    "unknown_percent"
-]
-
-
-with open(
-
-    summary_csv,
-
-    "w",
-
-    newline="",
-
-    encoding="utf-8"
-
-) as file:
-
-    writer = csv.DictWriter(
-
-        file,
-
-        fieldnames=
-            summary_fieldnames
-    )
-
-
-    writer.writeheader()
-
-
-    writer.writerows(
-
-        all_results
-    )
-
-
-# ============================================================
-# SIMPAN TIMELINE CSV
-# ============================================================
-
-timeline_csv = (
-
-    RESULT_DIR /
-
-    "eye_movement_timeline.csv"
-)
-
-
-timeline_fieldnames = [
-
-    "video",
-
-    "frame",
-
-    "time_sec",
-
-    "gaze",
-
-    "gaze_x",
-
-    "gaze_y",
-
-    "ratio_status"
-]
-
-
-with open(
-
-    timeline_csv,
-
-    "w",
-
-    newline="",
-
-    encoding="utf-8"
-
-) as file:
-
-    writer = csv.DictWriter(
-
-        file,
-
-        fieldnames=
-            timeline_fieldnames
-    )
-
-
-    writer.writeheader()
-
-
-    writer.writerows(
-
-        all_timeline
-    )
-
-
-# ============================================================
-# SELESAI
-# ============================================================
-
-print()
-
-print("=" * 70)
-
-print(
-    "SEMUA VIDEO SELESAI "
-    "DIANALISIS"
-)
-
-print("=" * 70)
-
-print(
-    f"Summary : "
-    f"{summary_csv.resolve()}"
-)
-
-print(
-    f"Timeline: "
-    f"{timeline_csv.resolve()}"
-)
-
-print(
-    f"Frame   : "
-    f"{GAZE_FRAME_DIR.resolve()}"
-)
-
-print("=" * 70)
+if __name__ == "__main__":
+    main()

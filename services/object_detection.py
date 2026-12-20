@@ -1,5 +1,6 @@
 import cv2
 import csv
+import os
 from pathlib import Path
 
 import mediapipe as mp
@@ -14,9 +15,17 @@ from mediapipe.tasks.python import vision
 VIDEO_DIR = Path("videos")
 RESULT_DIR = Path("results")
 
-# Model MediaPipe Tasks
-MODEL_PATH = Path(
+# Model MediaPipe Tasks. Relatif ke file ini, supaya tetap
+# ketemu saat di-import dari root project (uvicorn app:app).
+MODEL_PATH = (
+    Path(__file__).parent /
     "models/face_detector.tflite"
+)
+
+# Frame contoh berisi wajah mahasiswa. Untuk API set
+# SAVE_DEBUG_FRAMES=false supaya tidak menumpuk di disk.
+SAVE_FRAMES = (
+    os.getenv("SAVE_DEBUG_FRAMES", "true").lower() == "true"
 )
 
 # Sampling frame
@@ -298,6 +307,11 @@ def save_detection_frame(
     video_path,
     condition
 ):
+
+    if not SAVE_FRAMES:
+
+        return None
+
 
     # --------------------------------------------------------
     # Folder berdasarkan kondisi
@@ -759,281 +773,292 @@ def analyze_video(
 
 
 # ============================================================
-# CARI VIDEO
+# MODE BATCH: python services/<file>.py
+# Saat di-import pipeline.py, hanya analyze_video() yang dipakai.
 # ============================================================
 
-VIDEO_EXTENSIONS = {
+def main():
 
-    ".mp4",
+    # ============================================================
+    # CARI VIDEO
+    # ============================================================
 
-    ".avi",
+    VIDEO_EXTENSIONS = {
 
-    ".mov",
+        ".mp4",
 
-    ".mkv",
+        ".avi",
 
-    ".webm",
+        ".mov",
 
-    ".m4v"
-}
+        ".mkv",
+
+        ".webm",
+
+        ".m4v"
+    }
 
 
-video_files = sorted(
+    video_files = sorted(
 
-    [
+        [
 
-        file
+            file
 
-        for file in VIDEO_DIR.iterdir()
+            for file in VIDEO_DIR.iterdir()
 
-        if (
+            if (
 
-            file.is_file()
+                file.is_file()
 
-            and
+                and
 
-            file.suffix.lower()
-            in VIDEO_EXTENSIONS
+                file.suffix.lower()
+                in VIDEO_EXTENSIONS
+            )
+        ]
+    )
+
+
+    # ============================================================
+    # VALIDASI VIDEO
+    # ============================================================
+
+    if not video_files:
+
+        detector.close()
+
+
+        raise SystemExit(
+
+            "Tidak ada video ditemukan "
+
+            f"di folder: "
+            f"{VIDEO_DIR.resolve()}"
         )
+
+
+    # ============================================================
+    # INFORMASI PROGRAM
+    # ============================================================
+
+    print(
+        "=" * 65
+    )
+
+    print(
+        "FACE DETECTION - MEDIAPIPE TASKS"
+    )
+
+    print(
+        "=" * 65
+    )
+
+    print(
+
+        f"Jumlah video : "
+        f"{len(video_files)}"
+    )
+
+    print(
+
+        f"Model       : "
+        f"{MODEL_PATH}"
+    )
+
+    print(
+
+        f"Frame skip  : "
+        f"{FRAME_SKIP}"
+    )
+
+    print(
+
+        f"Confidence  : "
+        f"{MIN_DETECTION_CONFIDENCE}"
+    )
+
+    print(
+
+        f"Frame hasil : "
+        f"{OBJECT_FRAME_DIR}"
+    )
+
+    print(
+        "=" * 65
+    )
+
+
+    # ============================================================
+    # PROSES SEMUA VIDEO
+    # ============================================================
+
+    all_results = []
+
+
+    for number, video_path in enumerate(
+
+        video_files,
+
+        start=1
+    ):
+
+        print(
+
+            f"\n[{number}/"
+            f"{len(video_files)}] "
+
+            f"Memproses: "
+            f"{video_path.name}"
+        )
+
+
+        result = analyze_video(
+
+            video_path
+        )
+
+
+        if result is None:
+
+            continue
+
+
+        all_results.append(
+            result
+        )
+
+
+        # ========================================================
+        # TAMPILKAN HASIL
+        # ========================================================
+
+        print(
+
+            f"  0 wajah  : "
+            f"{result['zero_face_percent']:.2f}%"
+        )
+
+
+        print(
+
+            f"  1 wajah  : "
+            f"{result['one_face_percent']:.2f}%"
+        )
+
+
+        print(
+
+            f"  >1 wajah : "
+            f"{result['multiple_face_percent']:.2f}%"
+        )
+
+
+    # ============================================================
+    # SIMPAN CSV
+    # ============================================================
+
+    output_csv = (
+
+        RESULT_DIR /
+
+        "object_detection_results.csv"
+    )
+
+
+    fieldnames = [
+
+        "video",
+
+        "total_frames",
+
+        "fps",
+
+        "processed_frames",
+
+        "zero_face",
+
+        "one_face",
+
+        "multiple_face",
+
+        "zero_face_percent",
+
+        "one_face_percent",
+
+        "multiple_face_percent"
     ]
-)
 
 
-# ============================================================
-# VALIDASI VIDEO
-# ============================================================
+    with open(
 
-if not video_files:
+        output_csv,
+
+        "w",
+
+        newline="",
+
+        encoding="utf-8"
+
+    ) as file:
+
+
+        writer = csv.DictWriter(
+
+            file,
+
+            fieldnames=fieldnames
+        )
+
+
+        writer.writeheader()
+
+
+        writer.writerows(
+
+            all_results
+        )
+
+
+    # ============================================================
+    # SELESAI
+    # ============================================================
 
     detector.close()
 
 
-    raise SystemExit(
+    print()
 
-        "Tidak ada video ditemukan "
-
-        f"di folder: "
-        f"{VIDEO_DIR.resolve()}"
+    print(
+        "=" * 65
     )
 
+    print(
+        "SELESAI"
+    )
 
-# ============================================================
-# INFORMASI PROGRAM
-# ============================================================
-
-print(
-    "=" * 65
-)
-
-print(
-    "FACE DETECTION - MEDIAPIPE TASKS"
-)
-
-print(
-    "=" * 65
-)
-
-print(
-
-    f"Jumlah video : "
-    f"{len(video_files)}"
-)
-
-print(
-
-    f"Model       : "
-    f"{MODEL_PATH}"
-)
-
-print(
-
-    f"Frame skip  : "
-    f"{FRAME_SKIP}"
-)
-
-print(
-
-    f"Confidence  : "
-    f"{MIN_DETECTION_CONFIDENCE}"
-)
-
-print(
-
-    f"Frame hasil : "
-    f"{OBJECT_FRAME_DIR}"
-)
-
-print(
-    "=" * 65
-)
-
-
-# ============================================================
-# PROSES SEMUA VIDEO
-# ============================================================
-
-all_results = []
-
-
-for number, video_path in enumerate(
-
-    video_files,
-
-    start=1
-):
+    print(
+        "=" * 65
+    )
 
     print(
 
-        f"\n[{number}/"
-        f"{len(video_files)}] "
-
-        f"Memproses: "
-        f"{video_path.name}"
+        f"Hasil CSV disimpan di:\n"
+        f"{output_csv.resolve()}"
     )
 
-
-    result = analyze_video(
-
-        video_path
-    )
-
-
-    if result is None:
-
-        continue
-
-
-    all_results.append(
-        result
-    )
-
-
-    # ========================================================
-    # TAMPILKAN HASIL
-    # ========================================================
+    print()
 
     print(
 
-        f"  0 wajah  : "
-        f"{result['zero_face_percent']:.2f}%"
+        f"Frame hasil disimpan di:\n"
+        f"{OBJECT_FRAME_DIR.resolve()}"
     )
-
 
     print(
-
-        f"  1 wajah  : "
-        f"{result['one_face_percent']:.2f}%"
+        "=" * 65
     )
 
 
-    print(
-
-        f"  >1 wajah : "
-        f"{result['multiple_face_percent']:.2f}%"
-    )
-
-
-# ============================================================
-# SIMPAN CSV
-# ============================================================
-
-output_csv = (
-
-    RESULT_DIR /
-
-    "object_detection_results.csv"
-)
-
-
-fieldnames = [
-
-    "video",
-
-    "total_frames",
-
-    "fps",
-
-    "processed_frames",
-
-    "zero_face",
-
-    "one_face",
-
-    "multiple_face",
-
-    "zero_face_percent",
-
-    "one_face_percent",
-
-    "multiple_face_percent"
-]
-
-
-with open(
-
-    output_csv,
-
-    "w",
-
-    newline="",
-
-    encoding="utf-8"
-
-) as file:
-
-
-    writer = csv.DictWriter(
-
-        file,
-
-        fieldnames=fieldnames
-    )
-
-
-    writer.writeheader()
-
-
-    writer.writerows(
-
-        all_results
-    )
-
-
-# ============================================================
-# SELESAI
-# ============================================================
-
-detector.close()
-
-
-print()
-
-print(
-    "=" * 65
-)
-
-print(
-    "SELESAI"
-)
-
-print(
-    "=" * 65
-)
-
-print(
-
-    f"Hasil CSV disimpan di:\n"
-    f"{output_csv.resolve()}"
-)
-
-print()
-
-print(
-
-    f"Frame hasil disimpan di:\n"
-    f"{OBJECT_FRAME_DIR.resolve()}"
-)
-
-print(
-    "=" * 65
-)
+if __name__ == "__main__":
+    main()

@@ -4,13 +4,18 @@ FROM python:3.12-slim
 
 # ffmpeg          -> ekstraksi audio di services/media.py
 # libgl1, libglib -> dibutuhkan opencv & mediapipe
+# libegl1, libgles2 -> libmediapipe.so (mediapipe >= 1.0) memuat libEGL.so.1 dan libGLESv2.so.2
 # libsndfile1     -> dibutuhkan soundfile/librosa
+# tzdata          -> supaya TZ=Asia/Jakarta (docker-compose.yml) berlaku untuk waktu penilaian
 # build-essential -> jaga-jaga kalau hdbscan harus dikompilasi dari source
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         libgl1 \
+        libegl1 \
+        libgles2 \
         libglib2.0-0 \
         libsndfile1 \
+        tzdata \
         build-essential \
     && rm -rf /var/lib/apt/lists/*
 
