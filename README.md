@@ -1,85 +1,106 @@
 # Sistem Evaluasi Pemahaman Mahasiswa
 
-Aplikasi yang menilai pemahaman mahasiswa dari rekaman video wawancara teknis.
-Satu video diunggah, sistem menjalankan seluruh analisis, lalu mengembalikan satu
-JSON berisi skor jawaban sekaligus indikator kecurangan.
+Backend yang menilai pemahaman mahasiswa dari video jawaban lisan (studi kasus:
+mata kuliah Etika AI). Mahasiswa memilih soal dan mengunggah satu video jawaban per
+soal. Sistem mentranskripsi jawaban, menilainya dengan LLM berbasis RAG, memeriksa
+sinyal integritas dari video, lalu menghasilkan satu JSON hasil review untuk
+ditinjau dosen.
 
-Dibangun sebagai MVP untuk keperluan tugas kuliah.
+Frontend-nya ada di `ai-powered-interview-system-frontend` (Next.js). Dibangun
+sebagai MVP untuk proyek sains data.
 
 ## Apa yang dianalisis
 
-Dari satu video, sistem menghasilkan empat kelompok informasi:
+Untuk setiap video jawaban:
 
-| Analisis | Isi | Sumber |
+| Analisis | Isi | Teknologi |
 |---|---|---|
-| **Transkripsi** | Teks lengkap + segmen berwaktu | audio |
-| **Penilaian** | Skor 0–4 per pertanyaan + justifikasi | transkrip + LLM |
-| **Non-verbal** | Kecepatan bicara, jeda, stabilitas volume, filler word | audio |
-| **Deteksi kecurangan** | Arah pandangan mata, jumlah pembicara | video + audio |
+| **Transkripsi** | Teks jawaban | faster-whisper |
+| **Penilaian** | Feedback, kelebihan, kekurangan, rekomendasi, skor 0–100, lalu dipetakan ke rubrik 0–4 | LLM (Ollama/OpenRouter) + RAG (Qdrant) |
+| **Deteksi wajah** | Rasio frame tanpa wajah, satu wajah, lebih dari satu wajah | MediaPipe Face Detector |
+| **Arah pandangan** | Rasio pandangan tengah, kiri, kanan, atas, bawah, tidak diketahui | MediaPipe Face Landmarker (posisi iris) |
+
+Sinyal visual **tidak mengurangi skor**. Sinyal ini hanya menentukan apakah hasil
+perlu ditinjau dosen (`decision: "Need Human"`).
 
 ## Alur pipeline
 
 ```
-                         ┌─ Transkripsi ──→ Penilaian (LLM) ─┐
-                         │                                   │
- video.mp4 ─→ Ekstraksi ─┼─ Analisis non-verbal ─────────────┤
-                audio                                        ├─→ JSON
-                          ─ Object Detection             ────┤
-                                                             │
- video.mp4 ─→ Eye tracking (arah pandangan) ─────────────────┘
+                 ┌─ extract ─→ transcribe ─→ score (RAG + LLM) ─┐
+ video per soal ─┤                                              ├─→ gabung per soal ─→ JSON
+                 └─ integrity: deteksi wajah + arah pandangan ──┘
 ```
 
-Semua node berjalan berurutan. Kalau satu node gagal, node lain tetap jalan dan
-hasilnya tetap keluar — node yang gagal muncul sebagai `{"error": "..."}` di JSON.
-Ini disengaja: kegagalan deteksi wajah di menit ketiga tidak boleh membatalkan
-transkrip dan skor yang sudah berhasil dihitung.
+`pipeline.py` menjalankan empat tahap secara berurutan untuk semua video:
+`extract` → `transcribe` → `score` → `integrity`. Tahap yang sedang berjalan disimpan
+sebagai `stage`, sehingga frontend bisa menampilkan progres.
+
+Kalau satu node gagal, node lain tetap jalan (`safe()` di `pipeline.py`):
+
+- Transkripsi gagal: penilaian soal itu dilewati.
+- Transkrip kosong: LLM tidak dipanggil dan skornya langsung 0.
+- Sinyal visual gagal: tidak dikirim ke frontend.
+
+Setiap kegagalan dicatat di `notes` dan membuat `decision` menjadi `Need Human`.
 
 ## Struktur project
 
 ```
 .
-├── app.py                  # FastAPI — titik masuk aplikasi
-├── pipeline.py             # urutan pemanggilan semua node analisis
+├── app.py                  # FastAPI: endpoint, validasi upload, antrean job
+├── pipeline.py             # urutan tahap, penggabungan hasil, skor, decision
+├── store.py                # penyimpanan submission (satu file JSON per submission)
 ├── config.py               # konfigurasi terpusat, dibaca dari .env
-├── rubrics.py              # daftar pertanyaan yang bisa dipilih mahasiswa
+├── rubrics.py              # daftar soal yang bisa dipilih mahasiswa
 ├── services/
-│   ├── media.py            # mp4 → wav 16kHz (ffmpeg)
+│   ├── media.py            # video → wav mono 16 kHz (ffmpeg)
 │   ├── transcription.py    # speech-to-text (faster-whisper)
-│   ├── penilaian.py        # penilaian jawaban (Gemini)
-│   ├── nonverbal.py        # WPM, jeda, volume, filler word (librosa)
-│   ├── eye_tracking.py     # arah pandangan mata (mediapipe + opencv)
-│   └── object_detection.py     
+│   ├── object_detection.py # jumlah wajah per frame (MediaPipe Face Detector)
+│   ├── eye_movement.py     # arah pandangan (MediaPipe Face Landmarker)
+│   └── models/             # face_detector.tflite, face_landmarker.task
+├── rag/
+│   ├── RAG.py              # prompt, pemilihan LLM, asses_answer()
+│   ├── schemas.py          # skema output LLM (Pydantic AssessmentResult)
+│   ├── qdrant.py           # koneksi Qdrant + retrieval
+│   ├── embed.py            # embedding (fastembed, multilingual MiniLM, 384 dimensi)
+│   ├── reference/          # PDF sumber: Pedoman Etika KA & Modul 3 Etika dan Risiko KA
+│   ├── ingesting/          # notebook ekstraksi PDF → chunk → embedding → Qdrant
+│   └── chunking_etika/     # hasil chunking (jsonl)
+├── data/                   # submissions/ dan videos/ (dibuat otomatis, di-.gitignore)
 ├── Dockerfile
 ├── docker-compose.yml
 └── requirements.txt
 ```
 
-Prinsipnya: setiap file di `services/` berisi satu analisis dan tidak tahu-menahu
-soal pipeline maupun HTTP. `pipeline.py` yang merangkainya, `app.py` yang mengurus
-HTTP. Menambah analisis baru cukup tambah satu file di `services/` lalu daftarkan
-satu baris di `pipeline.py`.
+Setiap file di `services/` berisi satu analisis dan tidak tahu-menahu soal pipeline
+maupun HTTP. `pipeline.py` merangkainya, dan `app.py` mengurus HTTP.
 
 ## Prasyarat
 
-- Docker Desktop (cara yang disarankan), **atau** Python 3.12 + ffmpeg
-- API key Google Gemini — bisa diambil gratis di <https://aistudio.google.com/apikey>
+- **Docker Desktop** (disarankan), **atau** Python 3.12 + ffmpeg di PATH.
+- **LLM**, pilih salah satu:
+  - [Ollama](https://ollama.com) di host, lalu `ollama pull qwen3.5:4b` (default), atau
+  - API key [OpenRouter](https://openrouter.ai) (`LLM_PROVIDER=openrouter`).
+- **Qdrant Cloud**: cluster dengan collection `interview_knowledge` yang sudah berisi
+  knowledge base (lihat [Knowledge base RAG](#knowledge-base-rag)).
 
 ## Menjalankan dengan Docker
 
 ```bash
 cp .env.example .env
-# buka .env, isi GEMINI_API_KEY
+# isi cluster_endpoint, api_qdrant_interview, dan pengaturan LLM
 
 docker compose up --build
 ```
 
-Build pertama memakan waktu cukup lama karena mengunduh mediapipe dan dependensi
-audio. Setelah selesai, buka:
+Di dalam container, `OLLAMA_BASE_URL` otomatis diarahkan ke
+`http://host.docker.internal:11434`, sehingga Ollama cukup dijalankan di host.
+Model Whisper dan model embedding disimpan di volume `whisper-cache`, jadi tidak
+diunduh ulang setiap container dibuat ulang. Zona waktu container adalah
+`Asia/Jakarta`.
 
-**<http://localhost:8000/docs>**
-
-Halaman itu menyediakan form upload langsung dari browser — tidak perlu Postman
-atau curl untuk mencoba.
+Setelah jalan, buka **<http://localhost:8000/docs>** untuk dokumentasi interaktif
+dan form upload.
 
 Menghentikan: `Ctrl+C`, lalu `docker compose down`.
 
@@ -91,14 +112,14 @@ venv/Scripts/activate          # Windows
 # source venv/bin/activate     # macOS / Linux
 
 pip install -r requirements.txt
-cp .env.example .env           # lalu isi GEMINI_API_KEY
+cp .env.example .env           # lalu isi nilainya
 
 # --host 0.0.0.0 supaya bisa diakses lewat IP LAN (mis. http://192.168.1.156:8000)
 uvicorn app:app --host 0.0.0.0 --reload --timeout-keep-alive 600
 ```
 
-ffmpeg harus tersedia di PATH. Cek dengan `ffmpeg -version`; kalau belum ada, di
-Windows bisa lewat `winget install ffmpeg`.
+ffmpeg harus tersedia di PATH. Cek dengan `ffmpeg -version`. Kalau belum ada, di
+Windows bisa dipasang lewat `winget install ffmpeg`.
 
 ## Endpoint
 
@@ -106,51 +127,44 @@ Windows bisa lewat `winget install ffmpeg`.
 |---|---|---|
 | `GET` | `/health` | Cek aplikasi hidup |
 | `GET` | `/questions` | Daftar soal dari `rubrics.py`: `[{"id": 1, "question": "..."}]` |
-| `POST` | `/review` | Unggah video jawaban per soal yang dipilih, balas `{"jobId"}` (202) |
-| `GET` | `/review/{jobId}` | Status job + hasil berformat review_result.json saat selesai |
+| `POST` | `/review` | Unggah data mahasiswa + video jawaban per soal; balas `{"jobId", "status"}` (202) |
+| `GET` | `/review/{jobId}` | Status job + hasil review saat selesai |
 | `GET` | `/submissions` | Ringkasan semua submission untuk dashboard dosen (terbaru di atas) |
 | `GET` | `/submissions/{id}` | Satu submission lengkap: data mahasiswa, status, hasil review |
-| `GET` | `/submissions/{id}/videos/{no}` | Video jawaban untuk soal nomor `no` (mendukung `Range`, bisa di-seek) |
+| `GET` | `/submissions/{id}/videos/{no}` | Video jawaban soal nomor `no` (mendukung `Range`, bisa di-seek) |
 | `GET` | `/docs` | Dokumentasi interaktif + form upload |
-
-Video hanya berisi jawaban mahasiswa. Teks soal diambil dari `rubrics.py`
-berdasarkan `question_ids`, lalu dipakai RAG untuk mencari referensi dan menilai
-jawaban terhadap soal itu.
 
 `POST /review` (multipart/form-data):
 
 | Field | Isi |
 |---|---|
-| `videos` | Satu file video per soal (boleh diulang) |
-| `question_ids` | Nomor soal di `rubrics.py`, satu per video, urutan sama dengan `videos` |
+| `videos` | Satu file video per soal (boleh diulang). Format: `.mp4`, `.mov`, `.webm` |
+| `question_ids` | Nomor soal di `rubrics.py`, satu per video, urutan sama dengan `videos`. Tidak boleh duplikat |
 | `student_name` | Nama lengkap mahasiswa (wajib) |
-| `student_nim` | NIM, 4–20 huruf/angka (wajib) |
+| `student_nim` | NIM, 4–20 karakter huruf/angka/titik/strip (wajib) |
 | `student_program` | Program studi (wajib) |
 | `student_email` | Email (opsional) |
 | `assessment_id` | Id asesmen di frontend, mis. `etika-ai` (opsional) |
 | `project_score` | Opsional, 0–100. Kalau kosong, `total` = skor interview |
 
-`GET /review/{jobId}` membalas `status` (`queued` / `processing` / `done` / `failed`),
-`stage` (`extract` / `transcribe` / `score` / `integrity`), `error`, dan `result`.
-Job diproses satu per satu. Setiap submission (data mahasiswa, status, hasil) disimpan
-sebagai satu file JSON di `data/submissions/` (ubah lewat `SUBMISSIONS_DIR`), jadi tetap
-ada setelah restart. Video jawaban disimpan di `data/videos/<id>/<no soal>.<ext>`
-(ubah lewat `VIDEOS_DIR`) supaya bisa diputar di halaman review dosen. Kedua folder
-berisi data pribadi dan sudah di-`.gitignore`.
+Video hanya berisi jawaban mahasiswa. Teks soal diambil dari `rubrics.py`
+berdasarkan `question_ids`, lalu dipakai untuk retrieval RAG dan penilaian.
 
-Menghapus submission: hentikan backend dulu (`docker compose stop`), hapus
-`data/submissions/<id>.json` dan folder `data/videos/<id>/`, lalu jalankan lagi.
-Backend memuat semua submission ke memori saat start, jadi menghapus file selagi
-server jalan tidak langsung terlihat di dashboard.
+### Status job
 
-**Belum ada autentikasi.** Siapa pun yang bisa menjangkau port 8000 bisa membaca data
-submission. Cukup untuk jaringan lokal/demo; tambahkan login sebelum dibuka ke internet.
+Request `POST /review` langsung dibalas dengan `jobId`. Pemrosesan berjalan di
+latar belakang dengan **satu worker**, sehingga job diproses satu per satu.
+
+- `status`: `queued` → `processing` → `done` / `failed`
+- `stage` (selama `processing`): `extract` → `transcribe` → `score` → `integrity`
+- `result`: hasil review (lihat [Contoh output](#contoh-output)) saat `done`
+- `error`: pesan kesalahan saat `failed`
 
 Contoh lewat curl:
 
 ```bash
 curl -X POST http://localhost:8000/review \
-  -F "student_name=Andi Pratama" -F "student_nim=2201045" -F "student_program=Informatika" \
+  -F "student_name=Andi Pratama" -F "student_nim=2201045" -F "student_program=Sains Data" \
   -F "videos=@jawaban-soal-4.mp4" -F "question_ids=4" \
   -F "videos=@jawaban-soal-5.mp4" -F "question_ids=5"
 # -> {"jobId": "2ba0...", "status": "queued"}
@@ -158,15 +172,25 @@ curl -X POST http://localhost:8000/review \
 curl http://localhost:8000/review/2ba0...
 ```
 
-Frontend (`ai-powered-interview-system-frontend`) membaca URL backend dari
-`NEXT_PUBLIC_API_URL`; origin frontend diizinkan lewat `CORS_ORIGINS`
-(default `http://localhost:3000`).
+### Penyimpanan
+
+- Submission (data mahasiswa, status, hasil): `data/submissions/<id>.json`, bisa
+  diubah lewat `SUBMISSIONS_DIR`. File ditulis atomik (`.tmp` lalu replace).
+- Video jawaban: `data/videos/<id>/<no soal>.<ext>`, bisa diubah lewat `VIDEOS_DIR`.
+  Video ini diputar ulang di halaman review dosen.
+- Semua submission dimuat ke memori saat server start. Job yang masih `queued` atau
+  `processing` saat server mati ditandai `failed`, karena antrean hanya ada di memori.
+
+Menghapus submission: hentikan backend dulu, hapus `data/submissions/<id>.json` dan
+folder `data/videos/<id>/`, lalu jalankan lagi.
+
+Kedua folder berisi **data pribadi** mahasiswa (nama, NIM, wajah, suara, transkrip)
+dan sudah di-`.gitignore`. Jangan di-commit atau dibagikan.
 
 ## Contoh output
 
-Formatnya sama dengan `data/review_result.json` di frontend. Per pertanyaan:
-transkrip, hasil LLM (`assesmentResult`, skor 0–100), skor rubrik 0–4 (`score`),
-dan sinyal kecurangan (rasio frame 0–1).
+Formatnya mengikuti kontrak `review_result.json` milik frontend. Ejaan
+`assesmentResult` sengaja dipertahankan sesuai kontrak tersebut.
 
 ```json
 {
@@ -181,9 +205,9 @@ dan sinyal kecurangan (rasio frame 0–1).
       "maxScore": 4,
       "scores": [
         {
-          "id": 101,
+          "id": 1,
           "score": 3,
-          "transcript": "Pohon biner adalah ...",
+          "transcript": "Kecerdasan artifisial generatif adalah ...",
           "aiAssessment": {
             "assesmentResult": {
               "feedback": "...", "strengths": ["..."], "weaknesses": ["..."],
@@ -210,77 +234,143 @@ dan sinyal kecurangan (rasio frame 0–1).
 }
 ```
 
-Aturan perhitungan (bisa diubah di `config.py` / `.env`):
+Field `*_percent` berisi rasio 0–1, meskipun namanya "percent".
 
-- `score` per pertanyaan: skor LLM 0–100 dipetakan ke 0–4 lewat `RUBRIC_BANDS`.
-- `id` per pertanyaan = nomor soal di `rubrics.py`.
-- `interview` = jumlah `score` / (jumlah pertanyaan × 4) × 100.
-- `total` = `PROJECT_WEIGHT` × `project` + (1 − `PROJECT_WEIGHT`) × `interview` (default 0,4).
-- `decision` = `Need Human` kalau ada pertanyaan yang melewati `ZERO_FACE_MAX`,
-  `MULTIPLE_FACE_MAX`, atau `OFF_CENTER_MAX`, atau ada node yang gagal; selain itu `Approved`.
-  Alasannya ditulis di `notes`.
+### Aturan perhitungan
 
-## Konfigurasi
+Nilai-nilai berikut bisa diubah di `config.py` atau `.env`:
 
-Semua diatur lewat `.env`:
+- **`score` per soal**: skor LLM 0–100 dipetakan ke rubrik 0–4 lewat `RUBRIC_BANDS`:
+  ≥90 → 4, 70–89 → 3, 40–69 → 2, 16–39 → 1, 0–15 → 0.
+- **`id` per soal** = nomor soal di `rubrics.py`.
+- **`interview`** = jumlah `score` / (jumlah soal × 4) × 100.
+- **`total`** = `PROJECT_WEIGHT` × `project` + (1 − `PROJECT_WEIGHT`) × `interview`
+  (default bobot proyek 0,4).
+- **`decision`** = `Need Human` kalau ada node yang gagal, atau ada soal yang melewati
+  salah satu ambang berikut. Selain itu `Approved`.
+  - `ZERO_FACE_MAX` (0,20): rasio frame tanpa wajah
+  - `MULTIPLE_FACE_MAX` (0,10): rasio frame dengan lebih dari satu wajah
+  - `OFF_CENTER_MAX` (0,30): kiri + kanan + atas + bawah
 
-| Variabel | Default | Keterangan |
-|---|---|---|
-| `GEMINI_API_KEY` | — | **Wajib.** Tanpa ini, node penilaian error |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Model penilai |
-| `WHISPER_MODEL` | `small` | `tiny` / `base` / `small` / `medium`. Makin besar makin akurat tapi makin lambat |
-| `WHISPER_DEVICE` | `cpu` | Isi `cuda` kalau punya GPU NVIDIA |
-| `WHISPER_COMPUTE_TYPE` | `int8` | `int8` untuk CPU, `float16` untuk GPU |
-| `EYE_MAX_FRAMES` | `1000` | Batas frame yang dianalisis (lihat keterbatasan di bawah) |
-| `EYE_FRAME_SKIP` | `2` | Analisis tiap N frame |
+  Alasannya ditulis di `notes`, satu baris per soal.
 
-Mengubah `.env` cukup restart container, tidak perlu rebuild.
+Ambang ini disamakan dengan `integrityThresholds` di frontend. Kalau salah satunya
+diubah, ubah juga yang lain.
+
+## Penilaian dengan RAG
+
+Untuk setiap soal, `rag/RAG.py` menjalankan langkah berikut:
+
+1. Teks soal di-embed dengan `paraphrase-multilingual-MiniLM-L12-v2` (fastembed).
+2. `RAG_TOP_K` chunk teratas (default 3) diambil dari collection Qdrant
+   `interview_knowledge` (cosine similarity).
+3. Soal, transkrip, dan referensi dikirim ke LLM bersama rubrik di system prompt.
+4. Output LLM dipaksa mengikuti skema `AssessmentResult` (structured output). Field
+   `score` diletakkan paling akhir agar model menganalisis dulu sebelum memberi angka.
+
+`LLM_TEMPERATURE=0` dipakai supaya jawaban yang sama mendapat skor yang konsisten.
+Panggilan LLM dicoba ulang sampai 4 kali kalau gagal.
+
+### Knowledge base RAG
+
+Sumbernya ada di `rag/reference/`, yaitu *Pedoman Etika Kecerdasan Artifisial* dan
+*Modul 3 Etika dan Risiko Kecerdasan Artifisial*. Proses ekstraksi PDF, chunking per
+bab/subbab, embedding, dan unggah ke Qdrant ada di
+`rag/ingesting/extract_chunk_embed_load.ipynb`. Hasil chunking tersimpan di
+`rag/chunking_etika/`.
+
+Langkah ini cukup dijalankan sekali per cluster Qdrant. Saat start, `rag/qdrant.py`
+hanya membuat collection kosong kalau belum ada. Isinya tidak diisi otomatis.
 
 ## Mengubah soal
 
-Semua ada di `rubrics.py` sebagai list `QUESTIONS` (`no` + `question`). Tambah atau
-ubah entry di situ — `GET /questions`, halaman unggah di frontend, dan penilaian RAG
-otomatis mengikuti. Jangan mengubah `no` soal yang sudah pernah dijawab, karena
-`no` dipakai sebagai `id` di hasil review.
+Semua soal ada di `rubrics.py` sebagai list `QUESTIONS` (`no` + `question`). Tambah
+atau ubah entry di situ, maka `GET /questions`, halaman unggah di frontend, dan
+penilaian RAG otomatis mengikuti. Jangan mengubah `no` soal yang sudah pernah
+dijawab, karena `no` dipakai sebagai `id` di hasil review.
 
-## Keterbatasan yang perlu diketahui
+Kalau soal baru membahas materi di luar dua dokumen referensi, tambahkan juga
+materinya ke knowledge base.
 
-Beberapa hal sengaja disederhanakan karena ini MVP. Pahami sebelum demo:
+## Konfigurasi
 
-1. **Proses berjalan sinkron.** Satu request menunggu sampai seluruh analisis
-   selesai — bisa beberapa menit untuk video panjang. Gunakan video pendek (2–3
-   menit) saat demo. Untuk produksi, pola yang benar adalah antrian job dengan
-   endpoint status terpisah.
+Semua diatur lewat `.env` (contoh lengkap di `.env.example`):
 
-2. **Eye tracking hanya menganalisis frame awal.** Dengan default
-   `EYE_MAX_FRAMES=1000` dan `EYE_FRAME_SKIP=2`, pada video 30fps hanya sekitar
-   **33 detik pertama** yang dianalisis. Naikkan nilainya untuk video lebih
-   panjang, dengan konsekuensi waktu proses bertambah.
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `LLM_PROVIDER` | `ollama` | `ollama` atau `openrouter` |
+| `LLM_TEMPERATURE` | `0` | Temperature LLM penilai |
+| `RAG_TOP_K` | `3` | Jumlah referensi yang diambil dari Qdrant |
+| `OLLAMA_MODEL` | `qwen3.5:4b` | Model Ollama |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Di Docker ditimpa ke `host.docker.internal` |
+| `OLLAMA_NUM_CTX` | `8192` | Panjang konteks. Kalau terlalu kecil, prompt terpotong tanpa error |
+| `OLLAMA_REASONING` | `false` | Mode thinking Qwen3: lebih lambat, untuk perbandingan kualitas |
+| `OPENROUTER_API_KEY` | — | Wajib kalau `LLM_PROVIDER=openrouter` |
+| `OPENROUTER_MODEL` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | Model OpenRouter |
+| `cluster_endpoint` | — | **Wajib.** URL cluster Qdrant Cloud |
+| `api_qdrant_interview` | — | **Wajib.** API key Qdrant |
+| `QDRANT_PORT` | `443` | Port REST Qdrant. 443 lolos firewall kampus/kantor |
+| `WHISPER_MODEL` | `small` | `tiny` / `base` / `small` / `medium`. Makin besar makin akurat tapi makin lambat |
+| `WHISPER_DEVICE` | `cpu` | Isi `cuda` kalau punya GPU NVIDIA |
+| `WHISPER_COMPUTE_TYPE` | `int8` | `int8` untuk CPU, `float16` untuk GPU |
+| `PROJECT_WEIGHT` | `0.4` | Bobot skor proyek di `total` |
+| `ZERO_FACE_MAX` | `0.20` | Ambang rasio frame tanpa wajah |
+| `MULTIPLE_FACE_MAX` | `0.10` | Ambang rasio frame dengan lebih dari satu wajah |
+| `OFF_CENTER_MAX` | `0.30` | Ambang rasio pandangan di luar tengah |
+| `SAVE_DEBUG_FRAMES` | `true` | Simpan frame contoh ke `results/`. **Set `false`** untuk API (berisi wajah mahasiswa) |
+| `ASSESSOR_ID` / `ASSESSOR_NAME` / `ASSESSOR_PHOTO_URL` | `47` / `AI Interview Assessor` / kosong | Isi `assessorProfile` |
+| `CORS_ORIGINS` | `http://localhost:3000` | Origin frontend, dipisah koma |
+| `CORS_ORIGIN_REGEX` | localhost & IP LAN port 3000 | Origin tambahan berbasis regex |
+| `SUBMISSIONS_DIR` / `VIDEOS_DIR` | `data/submissions` / `data/videos` | Lokasi penyimpanan |
 
-3. **Object detection belum diimplementasikan.** Node ini ada di rancangan awal
-   (deteksi HP atau orang kedua di frame) tapi belum dikerjakan.
+Setelah mengubah `.env`, cukup restart container. Tidak perlu rebuild.
 
-4. **Pemetaan jawaban ke pertanyaan dilakukan oleh LLM.** Transkrip dikirim utuh
-   dan LLM yang mencari bagian mana menjawab pertanyaan mana. Sederhana dan murah,
-   tapi akurasinya belum diukur. Kalau hasilnya meleset, alternatifnya memecah
-   transkrip per pertanyaan lebih dulu.
+Frontend membaca URL backend dari `NEXT_PUBLIC_API_URL`.
 
-5. **Belum diuji dengan video sungguhan.** Rangkaian pipeline sudah diverifikasi,
-   tapi jalur end-to-end dengan file mp4 nyata belum pernah dijalankan.
+## Keterbatasan
+
+Beberapa hal sengaja disederhanakan karena ini MVP:
+
+1. **Belum ada autentikasi.** Siapa pun yang bisa menjangkau port 8000 bisa membaca
+   data dan video submission. Cukup untuk jaringan lokal/demo; tambahkan login sebelum
+   dibuka ke internet.
+2. **Antrean job hanya di memori, dengan satu worker.** Job diproses satu per satu,
+   dan job yang belum selesai hilang (ditandai `failed`) kalau server restart.
+   Mahasiswa harus mengunggah ulang.
+3. **Persetujuan dosen belum disimpan.** Keputusan dosen di frontend (setujui hasil,
+   tandai sinyal aman/tindak lanjuti, koreksi skor) belum punya endpoint di backend.
+4. **Kualitas skor bergantung pada transkripsi.** LLM hanya membaca teks. Salah
+   dengar dari Whisper, misalnya karena bising, logat, atau istilah teknis, bisa
+   menurunkan skor. Dosen perlu membandingkan transkrip dengan video.
+5. **Deteksi kecurangan terbatas pada wajah dan arah pandangan.** Belum ada deteksi
+   objek lain (mis. ponsel atau catatan) maupun analisis suara orang lain. Kedua
+   modul memproses 1 dari setiap 5 frame (`FRAME_SKIP` di `services/`).
+6. **Ambang arah pandangan bersifat heuristik.** Batas 0,40/0,60 pada posisi iris
+   belum dikalibrasi per mahasiswa atau per posisi kamera, sehingga bisa memberi
+   *false positive*. Karena itu sinyal hanya memicu tinjauan dosen, bukan vonis.
 
 ## Troubleshooting
 
 **`ffmpeg tidak ditemukan di PATH`**
 Pakai Docker, atau install ffmpeg manual dan pastikan masuk PATH.
 
-**`GEMINI_API_KEY belum diisi di .env`**
-Salin `.env.example` ke `.env` lalu isi. Error ini sengaja dimunculkan sebagai
-pesan jelas, bukan disamarkan jadi skor 0.
+**Penilaian gagal dengan error koneksi ke Ollama**
+Pastikan Ollama berjalan (`ollama list`) dan modelnya sudah di-pull. Di Docker,
+Ollama harus berjalan di host, bukan di container.
+
+**`OpenRouter API key belum diset`**
+Isi `OPENROUTER_API_KEY` di `.env`, atau kembali ke `LLM_PROVIDER=ollama`.
+
+**`[WARN] Qdrant belum bisa dihubungi saat start`**
+API tetap jalan, dan retrieval dicoba lagi per request. Cek `cluster_endpoint`,
+`api_qdrant_interview`, dan `QDRANT_PORT`.
+
+**Skor terasa asal-asalan atau feedback tidak menyebut materi modul**
+Kemungkinan collection Qdrant masih kosong. Jalankan notebook di `rag/ingesting/`.
 
 **Build Docker gagal di `mediapipe`**
-Kemungkinan wheel untuk versi yang di-pin tidak tersedia di platform Anda. Ganti
-pin di `requirements.txt` menjadi `mediapipe==0.10.14` lalu build ulang.
+Kemungkinan wheel untuk versi yang di-pin tidak tersedia di platform Anda. Sesuaikan
+pin `mediapipe` di `requirements.txt` lalu build ulang.
 
-**Request timeout / koneksi putus**
-Video terlalu panjang untuk mode sinkron. Perpendek videonya, atau turunkan
-`WHISPER_MODEL` ke `base`.
+**Status job tidak ditemukan setelah restart**
+Antrean ada di memori. Job yang terputus ditandai `failed`, jadi unggah ulang videonya.
