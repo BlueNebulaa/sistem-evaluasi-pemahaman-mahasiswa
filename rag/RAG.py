@@ -1,7 +1,13 @@
 import os
 from dotenv import load_dotenv
-from qdrant import retrieve_knowledge
-from schemas import AssessmentResult
+# Relative import saat dipakai sebagai package (pipeline.py),
+# absolute saat dijalankan langsung dari folder rag/.
+try:
+    from .qdrant import retrieve_knowledge
+    from .schemas import AssessmentResult
+except ImportError:
+    from qdrant import retrieve_knowledge
+    from schemas import AssessmentResult
 
 load_dotenv()
 
@@ -116,12 +122,29 @@ jawaban interview mahasiswa.
 
 Tugas Anda adalah menilai jawaban mahasiswa berdasarkan:
 
-1. Pertanyaan interview.
+1. Pertanyaan interview yang dipilih mahasiswa.
 2. Informasi referensi dari knowledge base yang
    disertakan bersama pertanyaan.
 
+Input dibungkus tag:
+- <pertanyaan>: satu-satunya pertanyaan yang dinilai.
+- <jawaban_mahasiswa>: transkrip video yang hanya
+  berisi jawaban, tanpa pembacaan ulang pertanyaan.
+- <referensi>: potongan knowledge base. Referensi
+  BUKAN pertanyaan, dan bisa saja membahas topik
+  lain. Jangan pernah menilai jawaban terhadap topik
+  di referensi.
+
+Nilai jawaban terhadap <pertanyaan>. Jika jawaban
+membahas hal lain yang tidak menjawab pertanyaan
+tersebut, anggap tidak menjawab. Di feedback, sebut
+pertanyaan yang dinilai sesuai isi <pertanyaan>.
+
 Reference dari knowledge base hanya
-digunakan sebagai acuan.
+digunakan sebagai acuan. Jika tidak ada reference
+yang relevan dengan pertanyaan, abaikan semua
+reference dan nilai dengan pengetahuan umum yang
+benar.
 
 Jangan mengharuskan jawaban mahasiswa memiliki
 kata-kata yang sama persis dengan reference.
@@ -203,23 +226,30 @@ Berikan hasil assessment dengan field:
 """
 
 def run_assessment(question, student_answer, top_k: int = TOP_K) -> dict:
-    """Retrieve referensi, lalu nilai jawaban.
+    """Retrieve referensi, lalu nilai jawaban terhadap pertanyaan yang dipilih.
 
     Retrieval selalu dijalankan oleh kode (bukan diputuskan model), jadi
-    penilaian tidak mungkin terjadi tanpa referensi.
+    penilaian tidak mungkin terjadi tanpa referensi. Query retrieval memakai
+    pertanyaan, bukan jawaban, supaya jawaban yang melenceng tidak menarik
+    referensi yang "membenarkan" dirinya sendiri.
     """
     references = retrieve(question, top_k=top_k)
     result = assessor.invoke([
         ("system", system_prompt),
         ("user", f"""
-Pertanyaan Interview:
-{question}
-
-Jawaban Mahasiswa:
-{student_answer}
-
-Referensi dari knowledge base:
+<referensi>
 {format_references(references)}
+</referensi>
+
+<pertanyaan>
+{question.strip()}
+</pertanyaan>
+
+<jawaban_mahasiswa>
+{student_answer}
+</jawaban_mahasiswa>
+
+Nilai isi <jawaban_mahasiswa> HANYA terhadap <pertanyaan> di atas.
 """),
     ])
     return {

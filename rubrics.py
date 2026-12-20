@@ -1,172 +1,37 @@
-"""Data soal & rubrik penilaian.
+"""Data soal yang bisa dipilih mahasiswa.
 
-Ini data, bukan logic. Nanti bisa dipindah ke DB tanpa mengubah services/penilaian.py.
+Ini data, bukan logic. Nanti bisa dipindah ke DB tanpa mengubah pipeline.py.
 """
 
 QUESTIONS = [
     {
         "no": 1,
-        "question": """Can you share any specific challenges you faced while working on certification and how you overcame them?""",
-        "rubric": """
-Score 4:
-- Comprehensive and Clear Response
-- Provides a detailed description of specific challenges encountered during the certification.
-- Offers clear explanations of how each challenge was overcome.
-- Demonstrates strong understanding of technical aspects and problem-solving skills.
-- Response is very clear, well-organized, and reflects on the learning process.
-
-Score 3:
-- Specific Challenge with Basic Solution
-- Describes at least one specific challenge related to building machine learning models with TensorFlow.
-- Provides a basic explanation of how the challenge was overcome
-- Explanation may be brief or lack depth
-- Shows some understanding but lacks detailed insight
-
-Score 2:
-- General response with limited details
-
-Score 1:
-- Minimal or vague response
-
-Score 0:
-- Unanswered or irrelevant
-""",
+        "question": """Apa yang dimaksud dengan Kecerdasan Artifisial generatif?""",
     },
     {
         "no": 2,
-        "question": """Can you describe your experience with transfer learning in TensorFlow? How did it benefit your projects?""",
-        "rubric": """
-Score 4:
-- Comprehensive and Very Clear Response.
-- Offers a detailed description of personal experience using transfer learning in TensorFlow.
-- Provides specific examples of projects and clearly explains the benefits gained.
-- Demonstrates strong understanding of transfer learning concepts and their practical application.
-- Response is very clear, well-organized, and reflects deep engagement with the subject.
-
-
-Score 3:
-- Specific Experience with Basic Explanation.
-- Describes personal experience with transfer learning in TensorFlow.
-- Provides examples of projects where transfer learning was applied.
-- Explains how transfer learning benefited those projects.
-- Explanation may be brief or lack comprehensive insight.
-
-Score 2:
-- General response with limited details
-- Mentions transfer learning or TensorFlow in general terms.
-- Provides minimal details about personal experience.
-- Does not clearly explain how transfer learning benefited projects.
-- Shows basic understanding but lacks depth and specificity.
-
-Score 1:
-- Minimal or vague response
-
-Score 0:
-- Unanswered or irrelevant
-""",
+        "question": """Mengapa kualitas data penting dalam pengembangan sistem Kecerdasan Artifisial? """,
     },
     {
         "no": 3,
-        "question": """Describe a complex TensorFlow model you have built and the steps you took to ensure its accuracy and efficiency.""",
-        "rubric": """
-Score 4:
-- Comprehensive and Very Clear Response.
-- Offers a detailed description of a complex TensorFlow model built.
-- Provides specific details about the model's architecture, features, and purpose.
-- Clearly explains the steps taken to ensure both accuracy and efficiency, such as data preprocessing, model optimization techniques, regularization methods, and performance tuning.
-- Demonstrates strong understanding of TensorFlow and machine learning concepts.
-- Response is very clear, well-organized, and reflects deep engagement with the subject.
-
-Score 3:
-- Specific Model with Basic Explanation.
-- Describes a complex TensorFlow model they have built.
-- Provides some details about the model's architecture or purpose.
-- Explains steps taken to ensure accuracy and efficiency, but may lack depth.
-- Explanation may be brief or not fully comprehensive.
-
-Score 2:
-- General Response with Limited Details
-- Mentions building a TensorFlow model in general terms.
-- Provides minimal details about the model's complexity.
-- Does not clearly explain the steps taken to ensure accuracy and efficiency.
-- Shows basic understanding but lacks depth and specificity.
-
-Score 1: 
-- Minimal or Vague Response
-
-Score 0:
-- Unanswered
-""",
+        "question": """Bagaimana prinsip keadilan dapat diterapkan dalam penggunaan sistem Kecerdasan Artifisial? """,
     },
     {
         "no": 4,
-        "question": """Explain how to implement dropout in a TensorFlow model and the effect it has on training.""",
-        "rubric": """
-Score 4:
-- Comprehensive and Very Clear Response.
-- Provides a detailed explanation of how to implement dropout in a TensorFlow model, including code examples or specific functions (e.g., using tf.keras.layers.Dropout).
-- Clearly explains the effect of dropout on training, such as how it helps prevent overfitting by randomly deactivating neurons during training.
-- Discusses the impact on model performance, generalization, and possibly mentions considerations like dropout rates.
-- Demonstrates strong understanding of TensorFlow and machine learning concepts.
-- Response is very clear, well-organized, and reflects deep engagement with the subject.
-
-Score 3:
-- Specific Explanation with Basic Understanding
-- Explains how to implement dropout in a TensorFlow model with some specifics (e.g., mentions using Dropout layer).
-- Describes the general effect of dropout on training, such as preventing overfitting.
-- May omit some details about implementation or effects.
-- Demonstrates a reasonable understanding but lacks comprehensive insight.
-
-Score 2:
-- General Response with Limited Details
-
-Score 1:
-- Minimal or Vague Response
-
-Score 0:
-- Unanswered
-""",
+        "question": """Mengapa perlindungan data pribadi penting ketika menggunakan Kecerdasan Artifisial? """,
     },
     {
         "no": 5,
-        "question": """Describe the process of building a convolutional neural network (CNN) using TensorFlow for image classification.""",
-        "rubric": """
-Score 4:
-- Comprehensive and Very Clear Response
-- Provides a detailed, step-by-step description of building a CNN in TensorFlow for image classification.
-- Covers all key components, including data loading and preprocessing, defining the CNN layers (convolutional, pooling, activation functions), compiling the model with appropriate loss function and optimizer, training the model, and evaluating performance.
-- May include code examples or specific TensorFlow functions used.
-- Demonstrates strong understanding of CNNs and TensorFlow.
-- Response is very clear, well-organized, and reflects deep engagement with the subject.
-
-Score 3:
-- Specific Explanation with Basic Understanding
-- Describes the process of building a CNN in TensorFlow with some specifics.
-- Includes key steps such as data preprocessing, defining the CNN architecture, compiling the model, and training
-- May lack comprehensive detail or omit some important aspects.
-- Demonstrates reasonable understanding but may not fully elaborate on each step.
-
-Score 2:
-- General Response with Limited Details
-
-Score 1: 
-- Minimal or Vague Response
-
-Score 0:
-- Unanswered
-""",
+        "question": """Apa yang dimaksud dengan deepfake? """,
     },
 ]
 
 
-def format_rubrics() -> str:
-    """Gabungkan semua soal + rubrik jadi satu blok teks untuk prompt LLM."""
-    blocks = []
-    for q in QUESTIONS:
-        blocks.append(
-            "PERTANYAAN {no}:".format(no=q["no"])
-            + "\n" + q["question"].strip()
-            + "\n\nRUBRIK {no}:".format(no=q["no"])
-            + "\n" + q["rubric"].strip()
-        )
-    return "\n\n---\n\n".join(blocks)
+def get_question(no: int):
+    """Satu soal berdasarkan nomornya, atau None kalau tidak ada."""
+    return next((q for q in QUESTIONS if q["no"] == no), None)
+
+
+def public_questions() -> list[dict]:
+    """Daftar soal untuk frontend."""
+    return [{"id": q["no"], "question": q["question"].strip()} for q in QUESTIONS]

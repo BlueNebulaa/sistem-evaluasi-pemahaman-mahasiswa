@@ -12,3 +12,6 @@ env/
 .idea/
 Dockerfile
 docker-compose.yml
+
+data/
+results/
